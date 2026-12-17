@@ -299,97 +299,91 @@ export function serializeAddressHistory(
   records: Awaited<ReturnType<typeof getAddressHistory>>,
   format: AddressHistoryExportFormat,
   redactionMode: AddressHistoryRedactionMode = "self"
-): { contentType: string; body: string } {
+): string {
   const projected = records.map((record) => {
-    if (redactionMode === "self") return record;
+    if (redactionMode === "self") {
+      return {
+        stellarAddress: record.stellarAddress,
+        changeType: record.changeType,
+        recordedAt: record.recordedAt,
+        addressRedacted: false,
+      };
+    }
     return {
       stellarAddress: pseudonymizeAddress(record.stellarAddress),
       changeType: record.changeType,
       recordedAt: record.recordedAt,
+      addressRedacted: true,
     };
   });
 
-  if (format === "csv") {
-    const header = "stellarAddress,changeType,recordedAt";
-    const rows = projected.map((record) =>
-      [
-        escapeCsvField(record.stellarAddress),
-        escapeCsvField(record.changeType),
-        escapeCsvField(record.recordedAt.toISOString()),
-      ].join(",")
+  if (format === "json") {
+    return JSON.stringify(
+      projected.map((entry) => ({
+        stellarAddress: entry.stellarAddress,
+        changeType: entry.changeType,
+        recordedAt: entry.recordedAt.toISOString(),
+        addressRedacted: entry.addressRedacted,
+      })),
+      null,
+      2
     );
-    return {
-      contentType: "text/csv; charset=utf-8",
-      body: [header, ...rows].join("\n"),
-    };
   }
 
-  return {
-    contentType: "application/json; charset=utf-8",
-    body: JSON.stringify({
-      records: projected.map((record) => ({
-        stellarAddress: record.stellarAddress,
-        changeType: record.changeType,
-        recordedAt: record.recordedAt.toISOString(),
-      })),
-    }),
-  };
+  const header = "stellarAddress,changeType,recordedAt,addressRedacted";
+  const rows = projected.map((entry) =>
+    [
+      escapeCsvField(entry.stellarAddress),
+      escapeCsvField(entry.changeType),
+      escapeCsvField(entry.recordedAt.toISOString()),
+      String(entry.addressRedacted),
+    ].join(",")
+  );
+  return [header, ...rows].join("\n");
 }
 
-/**
- * Builds a scoped export payload for a single user's address history.
- * Enforces that the caller only exports their own history and fails with a
- * stable error when there is nothing to export.
- */
-export async function buildAddressHistoryExport(
-  userId: string,
-  requestedUserId: string | null | undefined,
-  rawFormat: unknown,
-  rawRedactionMode?: unknown
-): Promise<{
+export interface AddressHistoryExport {
   format: AddressHistoryExportFormat;
   redactionMode: AddressHistoryRedactionMode;
   contentType: string;
-  body: string;
   filename: string;
-}> {
-  if (!userId) {
-    throw new AddressHistoryExportError(
-      "empty_history",
-      "Authenticated user is required to export address history."
-    );
+  body: string;
+}
+
+/**
+ * Builds a complete export payload for the authenticated viewer. A self
+ * viewer requesting `admin` redaction is downgraded to `self` so the caller
+ * can never be tricked into masking their own export, and a non-self viewer
+ * requesting `self` is upgraded to `admin` so other contributors' raw
+ * addresses are never leaked.
+ */
+export function buildAddressHistoryExport(
+  records: Awaited<ReturnType<typeof getAddressHistory>>,
+  viewer: AddressHistoryViewer,
+  options: { format?: unknown; redactionMode?: unknown } = {}
+): AddressHistoryExport {
+  const format = parseExportFormat(options.format);
+  const requestedMode = parseRedactionMode(options.redactionMode);
+  const resolvedMode = resolveRedactionMode(viewer);
+
+  let redactionMode: AddressHistoryRedactionMode;
+  if (viewer.isSelf) {
+    redactionMode = "self";
+  } else {
+    redactionMode = requestedMode === "self" ? resolvedMode : requestedMode;
   }
-
-  const redactionMode = parseRedactionMode(rawRedactionMode);
-
-  if (requestedUserId && requestedUserId !== userId) {
-    throw new AddressHistoryExportError(
-      "forbidden",
-      "You may only export your own address history."
-    );
-  }
-
-  const format = parseExportFormat(rawFormat);
-  const records = await getAddressHistory(userId);
 
   if (records.length === 0) {
     throw new AddressHistoryExportError(
       "empty_history",
-      "No address history is available to export."
+      "No address history records available to export."
     );
   }
 
-  const { contentType, body } = serializeAddressHistory(
-    records,
-    format,
-    redactionMode
-  );
+  const body = serializeAddressHistory(records, format, redactionMode);
+  const contentType =
+    format === "json" ? "application/json" : "text/csv; charset=utf-8";
+  const filename = `address-history.${format}`;
 
-  return {
-    format,
-    redactionMode,
-    contentType,
-    body,
-    filename: `address-history.${format}`,
-  };
+  return { format, redactionMode, contentType, filename, body };
 }
