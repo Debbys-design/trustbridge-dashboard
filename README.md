@@ -513,3 +513,6 @@ This project is licensed under the [MIT License](LICENSE).
 
 <!-- handsoff-issue-719 -->
 - #719: Implement profile route cache headers for public badges only
+
+<!-- handsoff-issue-832 -->
+- #832: Add audit-format.ts canonicalizeAuditEntry and paginateAuditEntries tests
